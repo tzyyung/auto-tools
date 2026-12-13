@@ -4,3 +4,14 @@
 
 # runtime logs (contain window titles and usage times)
 *.log
+
+# macOS / Swift build outputs
+.DS_Store
+.build/
+.swiftpm/
+
+# crash/hang reports and debugger dumps (contain user name, machine name, paths)
+*.hang
+*.ips
+*.crash
+lldb*.out

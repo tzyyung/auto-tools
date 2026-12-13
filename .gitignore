@@ -1,0 +1,6 @@
+# build outputs
+*.exe
+*.pdb
+
+# runtime logs (contain window titles and usage times)
+*.log

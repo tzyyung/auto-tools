@@ -1,0 +1,22 @@
+﻿{
+  "說明": "存檔後會自動套用。from 可以寫一個或多個按鍵組合（陣列），to 是要送出的組合。修飾鍵寫法：Ctrl / Alt / Shift / Win，例如 Alt+Shift+Z。",
+  "osd": "combos",
+  "osd說明": "畫面浮動提示：off=不顯示、mapped=只顯示有轉換的、combos=有 Ctrl/Alt/Win 的組合都顯示、all=每個按鍵都顯示",
+  "osdDurationMs": 1500,
+  "osdPosition": "bottomRight",
+  "osdPosition說明": "bottomRight / bottomCenter / topRight / topCenter",
+  "mappings": [
+    { "from": ["Alt+C", "Win+C"], "to": "Ctrl+C", "note": "複製" },
+    { "from": ["Alt+V", "Win+V"], "to": "Ctrl+V", "note": "貼上" },
+    { "from": ["Alt+X", "Win+X"], "to": "Ctrl+X", "note": "剪下" },
+    { "from": ["Alt+A", "Win+A"], "to": "Ctrl+A", "note": "全選" },
+    { "from": ["Alt+Z", "Win+Z"], "to": "Ctrl+Z", "note": "復原" },
+    { "from": ["Alt+Shift+Z", "Win+Shift+Z"], "to": "Ctrl+Y", "note": "重做（Mac 的 Cmd+Shift+Z）" },
+    { "from": ["Alt+S", "Win+S"], "to": "Ctrl+S", "note": "儲存" },
+    { "from": ["Alt+F", "Win+F"], "to": "Ctrl+F", "note": "尋找" }
+  ],
+  "mouseMappings說明": "滑鼠按鍵對應。from 可用 Middle / X1 / X2（可加修飾鍵）；to 可以是滑鼠鍵（如 Shift+Middle）或鍵盤組合（如 Ctrl+Shift+V）。processes 限定游標底下視窗的程式；可再加 titleStartsWith / titleContains 限定視窗標題。",
+  "mouseMappings": [
+    { "from": "Middle", "to": "Shift+Middle", "processes": ["herdr-app.exe"], "note": "herdr 桌面版：中鍵 → Shift+中鍵（貼上）" }
+  ]
+}

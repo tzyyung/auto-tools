@@ -55,6 +55,15 @@ final class FakePasteboard: PasteboardSource {
             return self?.data[type] ?? Data("x".utf8)
         }
     }
+
+    /// What was written back, in order. Writing replaces the contents and bumps changeCount once.
+    var writes: [[[String: Data]]] = []
+    func write(_ items: [[(type: String, data: Data)]]) -> Int {
+        writes.append(items.map { Dictionary($0.map { ($0.type, $0.data) }, uniquingKeysWith: { a, _ in a }) })
+        types = items.map { $0.map(\.type) }
+        changeCount += 1
+        return changeCount
+    }
 }
 
 /// Background executor that the test drives: run jobs now, later, or never (stuck).

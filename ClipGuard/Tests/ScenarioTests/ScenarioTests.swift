@@ -26,6 +26,7 @@ struct Summary: Decodable {
     let prefetchRuns: Int
     let prefetchTimeouts: Int
     let prefetchPaused: Bool
+    let restores: Int?
 }
 
 struct PromiserResult: Decodable {
@@ -207,17 +208,29 @@ struct PrefetchScenarios {
         #expect(out.contains("6 bytes"), "預先讀取讀到的內容不對：\(out)")   // "資料" in UTF-8
     }
 
-    @Test("非 TeamViewer 內容：完全不讀")
-    func ignoresOtherContent() throws {
+    @Test("Mac 自己的內容：只為了能換回而讀 1 次，不算預先讀取")
+    func macContentIsKeptOnce() throws {
         let n = uniqueName("other")
         var result: PromiserResult?
         let (s, _) = try withGuard(n, duration: 3) {
             let p = try Running("cg-promiser", [n, "1", "--no-marker", "--no-self-read"])
             result = decode("RESULT ", from: p.wait(), as: PromiserResult.self)
         }
-        #expect(try #require(result).providerCalls == 0)
+        #expect(try #require(result).providerCalls == 1)
         #expect(s?.prefetchRuns == 0)
         #expect(s?.changes == 1)
+    }
+
+    @Test("關掉換回（--no-restore）：Mac 自己的內容完全不讀")
+    func macContentUntouchedWhenRestoreOff() throws {
+        let n = uniqueName("other-off")
+        var result: PromiserResult?
+        let (s, _) = try withGuard(n, duration: 3, ["--no-restore"]) {
+            let p = try Running("cg-promiser", [n, "1", "--no-marker", "--no-self-read"])
+            result = decode("RESULT ", from: p.wait(), as: PromiserResult.self)
+        }
+        #expect(try #require(result).providerCalls == 0)
+        #expect(s?.prefetchRuns == 0)
     }
 
     @Test("TeamViewer 交資料時本身卡住：逾時記錄，偵測照常，不 crash")
@@ -234,6 +247,56 @@ struct PrefetchScenarios {
         #expect(sum.prefetchTimeouts == 1)
         #expect(sum.changes == 4)
         #expect(out.contains("⛔ 預先讀取"))
+    }
+}
+
+/// 2026-12-14 22:07:44: a Mac screenshot was replaced 136 ms later by TeamViewer's
+/// own placeholder (the copy coming back), whose data can never be produced; 13 ms
+/// later TeamViewer read it and hung. cg-promiser --hang plays TeamViewer.
+@Suite("情境：繞回來的佔位", .serialized)
+struct EchoScenarios {
+    @Test("沒有 ClipGuard：繞回來的佔位 13 ms 後被自己讀到，卡死（重現）")
+    func echoHangsWithoutGuard() throws {
+        let n = uniqueName("echo-bare")
+        try write(n, count: 1, every: 0)
+        let p = try Running("cg-promiser", [n, "0.013", "--hang"])
+        let r = try #require(decode("RESULT ", from: p.wait(), as: PromiserResult.self))
+        #expect(r.hung)
+    }
+
+    @Test("有 ClipGuard：佔位立刻換回 Mac 的內容，13 ms 後讀到的是原內容，不卡死")
+    func echoIsRestoredBeforeSelfRead() throws {
+        let n = uniqueName("echo")
+        var result: PromiserResult?
+        let (s, out) = try withGuard(n, duration: 4) {
+            try write(n, count: 1, every: 0)
+            let p = try Running("cg-promiser", [n, "0.013", "--hang"])
+            result = decode("RESULT ", from: p.wait(), as: PromiserResult.self)
+        }
+        let r = try #require(result, "模擬程式沒有結果：\(out)")
+        #expect(!r.hung, "換回太慢：\(out)")
+        #expect(r.providerCalls == 0, "繞回來的佔位被讀了")
+        #expect(s?.restores == 1)
+        #expect(s?.prefetchRuns == 0)
+        let pb = NSPasteboard(name: NSPasteboard.Name(n))
+        #expect(pb.string(forType: .string) == "test 1")
+        pb.releaseGlobally()
+    }
+
+    @Test("PC 真的傳東西過來（Mac 複製 1.5 秒後）：照常預先讀取，不換回")
+    func realContentFromPCIsNotRestored() throws {
+        let n = uniqueName("echo-late")
+        var result: PromiserResult?
+        let (s, _) = try withGuard(n, duration: 5) {
+            try write(n, count: 1, every: 0)
+            Thread.sleep(forTimeInterval: 1.5)
+            let p = try Running("cg-promiser", [n, "0.5"])
+            result = decode("RESULT ", from: p.wait(), as: PromiserResult.self)
+        }
+        let r = try #require(result)
+        #expect(!r.hung)
+        #expect(s?.restores == 0)
+        #expect(s?.prefetchRuns == 1)
     }
 }
 

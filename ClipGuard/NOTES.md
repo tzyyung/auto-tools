@@ -246,3 +246,68 @@ Tests/ScenarioTests      情境測試（當時 15 個）：啟動真的執行檔
   - 新版 macOS 的貼上權限詢問：在 launchd 底下讀 TeamViewer 內容時會不會跳出來，要等第一次從 PC 複製才知道。
   - 真實的睡眠和喚醒。
 - 測試數見 CLAUDE.md。
+
+# 2026-12-14 截圖後卡死：Mac 的內容繞回來
+
+## 現象
+
+ClipGuard 正常執行中，在 Mac 上截圖（存到剪貼簿），準備貼到某個 TeamViewer 連線，TeamViewer 就卡死。
+當時開著 4 個連線：2 台 PC，各開 2 個連線。
+
+## 時間線（ClipGuard 記錄＋系統記錄 `log show`）
+
+| 時間 | 事件 |
+|---|---|
+| .445 | Mac 截圖寫入剪貼簿（沒有 TeamViewer 標記，ClipGuard 照規則不讀） |
+| .445～.581 | TeamViewer **沒有讀**這張圖（系統記錄裡這段沒有任何 png 讀取），只把格式清單送出去 |
+| .581 | TeamViewer 的 png 佔位蓋掉 Mac 的截圖（使用者沒有在 PC 複製，所以是截圖繞回來） |
+| .583 | ClipGuard 預先讀取 png → TeamViewer **主執行緒**進入交資料，再也沒回來 |
+| .594 | TeamViewer 某個連線的背景執行緒讀 png，系統記錄 `Will request data from local promisor` 與 `synchronous promise fulfillment requested from a background thread!`，也卡住 |
+| +10 s | ClipGuard 記錄 `⛔ 卡在 public.png`；+60 s 系統放棄 ClipGuard 的請求，但 TeamViewer 到 14 分鐘後仍卡著 |
+
+`sample` 兩條執行緒都停在 TeamViewer 自己的程式裡的 `__psynch_cvwait`（等程式內部的事），不是等 pboard。
+所以重啟 pboard 或 ClipGuard 都解不開；`kill -TERM` 無效，`kill -KILL` 後 TeamViewer_Service 約 2 秒內自動重開它
+（重開後 Dock 會留著「沒有回應」的殘影，見下一節）。
+
+## 每個連線一條執行緒
+
+系統記錄裡讀剪貼簿的 TeamViewer 背景執行緒正好 4 條，每次剪貼簿變動，好幾條在 100～200 ms 內各自去讀，
+轉送給自己的 PC。所以**一個連線放上的佔位，其他連線也會去讀**。ClipGuard 先讀過、存好時沒事；
+漏讀的那次（19:54:37，文字）其他連線就直接讀到佔位，文字交得出來所以沒卡。
+
+## 推論的循環（沒有從 TeamViewer 端直接證實）
+
+連線 1 把 Mac 截圖（只有格式清單，資料等要用時才拿）寫進 PC 的剪貼簿 → 同一台 PC 的連線 2 看到 PC
+剪貼簿變了，送回 Mac → Mac 剪貼簿變成佔位，資料要跟 PC 拿 → PC 那邊又要跟 Mac 拿 → Mac 讀到的是
+佔位本身 → 永遠拿不到。同一晚 22:06:06 另一次截圖沒有繞回來，所以不是每次都發生。
+
+## 處理：換回（不是「圖片不讀」）
+
+- 先想過「遇到圖片就不讀」，只能讓主執行緒不被拖進去；背景執行緒照樣卡，關連線視窗時整個停，
+  對使用者沒有差別，撤回。
+- 只讓同一台 PC 的其中一個連線同步剪貼簿可以切斷循環，但使用者 4 個連線都要同步，不採用。
+- 注入 TeamViewer：hardened runtime、沒有 `disable-library-validation`、SIP 開著，
+  只能重新簽章，會失去權限設定且每次更新被蓋回，不採用。
+- 採用：Mac 複製時把 TeamViewer 會同步的格式（文字、png、tiff、rtf、html）留在記憶體 1 秒；
+  1 秒內同類的 TeamViewer 佔位蓋上來，就立刻寫回原內容、不讀那個佔位；每份最多換回 2 次。
+- 量測（測試剪貼簿，`clearContents`＋`setData`，各 10 次）：0.1 MB 中位數 0.29 ms；3 MB 0.85 ms；
+  8 MB 中位數 2.07 ms、最慢 3.92 ms。比 TeamViewer 自己讀的 13 ms 快。
+- 情境測試 `情境：繞回來的佔位`：沒有 ClipGuard 時 13 ms 後自己讀會卡死；有 ClipGuard 時讀到原內容、
+  佔位交資料 0 次、換回 1 次；1.5 秒後才來的佔位照常預先讀取、不換回。
+
+## Dock 的「沒有回應」殘影：要重建 launchd 工作
+
+TeamViewer 由 launchd 管（`/Library/LaunchAgents/com.teamviewer.teamviewer.plist`，KeepAlive、ExitTimeOut 10）。
+用測試小程式（主執行緒故意卡住）實測，每一步都請使用者看 Dock 的右鍵選單：
+
+| 情況 | Dock | 系統清單（`lsappinfo list`） |
+|---|---|---|
+| 一般 App 卡住 → `kill -KILL` | 圖示消失，正常 | 立刻清掉 |
+| launchd 管的 App 卡住 → `kill -KILL` → launchd 重開 | **一直顯示「沒有回應」** | 舊的那筆留著 `exited-with-subordinates`，它的 coalition 裡裝的是重開的新程式 |
+| 再 `launchctl kickstart -k` | （沒改善） | 同一個 coalition，舊的變兩筆 |
+| `launchctl bootout` 再 `bootstrap` | **正常（選單是「結束」）** | 舊的全部清掉，新程式有新的 coalition |
+
+原因：launchd 在同一個工作裡重開時沿用 coalition，系統以為舊 App 還有附屬程序，不清登記，
+Dock 也就一直綁著舊的狀態。`killall Dock` 也能讓 Dock 正常，但舊登記仍在（只是 Dock 重讀）。
+`tv-restart.sh` 因此改成：KILL（卡死時不理 TERM，bootout 要等 10 秒）→ bootout → bootstrap；
+舊登記還在才重開 Dock。這個流程還沒在真的 TeamViewer 上跑過。

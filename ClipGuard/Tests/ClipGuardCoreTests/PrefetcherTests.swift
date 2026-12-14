@@ -28,8 +28,9 @@ struct PrefetcherTests {
         #expect(e.logs.has("預先讀取 TeamViewer 內容"))
     }
 
-    @Test func nonTeamViewerContentIsNeverRead() {
+    @Test func nonTeamViewerContentIsNeverReadWhenRestoreIsOff() {
         let e = Env()
+        e.p.restoreEchoes = false
         e.pb.types = [["public.utf8-plain-text"]]
         e.p.changed(1)
         e.exec.runAll()
@@ -162,6 +163,7 @@ struct PrefetcherTests {
         let exec = ManualExecutor()
         let p = Prefetcher(source: pb, marker: "x.marker", scheduler: clock,
                            background: exec.executor, log: { _ in })
+        p.restoreEchoes = false   // this test is about the marker name only
         pb.types = [[Self.tv, "public.utf8-plain-text"]]
         p.changed(1)
         #expect(p.runs == 0)

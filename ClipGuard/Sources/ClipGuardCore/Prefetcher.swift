@@ -15,6 +15,8 @@ public protocol PasteboardSource: AnyObject {
     var changeCount: Int { get }
     /// Type lists only; must not trigger promise providers.
     func snapshot() -> PasteboardSnapshot
+    /// Replace the contents with real data (no promises). Returns the new changeCount.
+    func write(_ items: [[(type: String, data: Data)]]) -> Int
 }
 
 public final class NSPasteboardSource: PasteboardSource {
@@ -27,6 +29,16 @@ public final class NSPasteboardSource: PasteboardSource {
             guard items.indices.contains(i) else { return nil }
             return items[i].data(forType: NSPasteboard.PasteboardType(t))
         }
+    }
+    public func write(_ items: [[(type: String, data: Data)]]) -> Int {
+        pasteboard.clearContents()
+        let objects: [NSPasteboardItem] = items.map { entries in
+            let item = NSPasteboardItem()
+            for e in entries { item.setData(e.data, forType: NSPasteboard.PasteboardType(e.type)) }
+            return item
+        }
+        pasteboard.writeObjects(objects)
+        return pasteboard.changeCount
     }
 }
 
@@ -44,6 +56,18 @@ public final class NSPasteboardSource: PasteboardSource {
 ///   can never block detection. After 5 stuck reads in a row prefetch pauses
 ///   (bounds the number of abandoned threads).
 ///
+/// Echo restore: a copy made on the Mac can come back as TeamViewer's own
+/// placeholder (2 PCs × 2 connections: connection 1 writes it into the PC,
+/// connection 2 sees that PC's clipboard change and sends it back). That
+/// placeholder's data depends on the Mac's original, which it just replaced, so
+/// any read of it waits forever — the hang of 2026-12-14 22:07:44 (placeholder
+/// 136 ms after a Mac screenshot, TeamViewer's own read 13 ms later). So the
+/// Mac's copy is kept in memory for `echoWindow`, and a placeholder of the same
+/// kind arriving within it is replaced by the original right away (writing back
+/// takes ~1–4 ms for 3–8 MB) and never read. At most `maxRestores` times per copy,
+/// so a copy that keeps coming back can't ping-pong forever. Contents are never
+/// logged or written anywhere else.
+///
 /// `changed` must be called on the scheduler's queue.
 public final class Prefetcher {
     public typealias Executor = (@escaping () -> Void) -> Void
@@ -58,6 +82,32 @@ public final class Prefetcher {
     public var emptyRetryDelays: [Double] = [0.01, 0.03, 0.06, 0.12, 0.25, 0.5]
     public var debug = false
     public static let stuckBeforePause = 5
+
+    public static let echoWindow = 1.0
+    public static let maxRestores = 2
+    public var restoreEchoes = true
+    public var maxStoredBytes = 64 * 1_048_576
+    /// Only the kinds TeamViewer carries (its placeholders on 2026-12-14 were
+    /// utf8/utf16 text and png). Reading every type would make apps like Excel
+    /// render all their lazy formats (PDF, images…) on every copy.
+    public var keptTypes: Set<String> = [
+        "public.utf8-plain-text", "public.utf16-plain-text", "public.utf16-external-plain-text",
+        "public.rtf", "public.html", "public.png", "public.tiff",
+    ]
+    public private(set) var restores = 0
+    public var holdsMacCopy: Bool { macCopy?.items != nil }
+
+    private final class MacCopy {
+        let types: Set<String>
+        let at = Date()
+        var items: [[(type: String, data: Data)]]?   // nil while being read, or too large
+        var tooLarge = false
+        var restores = 0
+        var token = 0
+        init(types: Set<String>) { self.types = types }
+    }
+    private var macCopy: MacCopy?
+    private var ownWrites: [Int] = []
 
     public private(set) var runs = 0
     public private(set) var timeouts = 0
@@ -92,7 +142,7 @@ public final class Prefetcher {
     }
 
     public func changed(_ cc: Int, attempt: Int = 0) {
-        guard !paused else { return }
+        if ownWrites.contains(cc) { return }
         let snap = source.snapshot()
         if debug {
             log("［除錯］第 \(cc) 次變動（第 \(attempt + 1) 次看）：\(snap.types.count) 項，格式 \(snap.types)")
@@ -105,7 +155,12 @@ public final class Prefetcher {
             }
             return
         }
-        guard snap.types.contains(where: { $0.contains(marker) }) else { return }
+        guard snap.types.contains(where: { $0.contains(marker) }) else {
+            if restoreEchoes { keepMacCopy(snap) }
+            return
+        }
+        if restoreEchoes, cameBack(cc, snap) { return }
+        guard !paused else { return }
         var jobs: [(Int, String)] = []
         for (i, types) in snap.types.enumerated() {
             for t in types where t != marker { jobs.append((i, t)) }
@@ -150,5 +205,79 @@ public final class Prefetcher {
                 self.log("⛔ 連續 \(Self.stuckBeforePause) 次卡住，暫停預先讀取（偵測照常進行）")
             }
         }
+    }
+
+    // MARK: echo restore
+
+    private func keepMacCopy(_ snap: PasteboardSnapshot) {
+        let kept = keptTypes
+        let types = snap.types.map { $0.filter { kept.contains($0) } }
+        let all = Set(types.joined())
+        guard !all.isEmpty else { macCopy = nil; return }   // nothing TeamViewer would carry
+        let copy = MacCopy(types: all)
+        macCopy = copy
+        scheduleDrop(copy)
+        let read = snap.read, limit = maxStoredBytes
+        background { [scheduler] in
+            var items: [[(type: String, data: Data)]] = []
+            var total = 0
+            var tooLarge = false
+            outer: for (i, ts) in types.enumerated() {
+                var entries: [(type: String, data: Data)] = []
+                for t in ts {
+                    guard let d = read(i, t) else { continue }
+                    total += d.count
+                    if total > limit { tooLarge = true; break outer }
+                    entries.append((t, d))
+                }
+                if !entries.isEmpty { items.append(entries) }
+            }
+            scheduler.async { [weak self] in
+                guard let self, self.macCopy === copy else { return }  // newer copy or dropped
+                if tooLarge { copy.tooLarge = true } else { copy.items = items }
+            }
+        }
+    }
+
+    /// Forget the copy `echoWindow` after the last copy or restore.
+    private func scheduleDrop(_ copy: MacCopy) {
+        copy.token += 1
+        let token = copy.token
+        scheduler.after(Self.echoWindow) { [weak self] in
+            guard let self, self.macCopy === copy, copy.token == token else { return }
+            self.macCopy = nil
+        }
+    }
+
+    /// True when this placeholder is the Mac's copy coming back: handled here, never read.
+    private func cameBack(_ cc: Int, _ snap: PasteboardSnapshot) -> Bool {
+        guard let copy = macCopy else { return false }
+        let incoming = Set(snap.types.joined()).subtracting([marker])
+        guard !incoming.isDisjoint(with: copy.types) else { return false }
+        let ms = Int(Date().timeIntervalSince(copy.at) * 1000)
+        guard let items = copy.items else {
+            log(copy.tooLarge
+                ? "⚠️ 第 \(cc) 次變動：剛複製的內容被 TeamViewer 蓋掉（\(ms) ms 後），內容太大沒有保留，無法換回"
+                : "⚠️ 第 \(cc) 次變動：剛複製的內容被 TeamViewer 蓋掉（\(ms) ms 後），內容還沒存好，無法換回")
+            return true
+        }
+        guard copy.restores < Self.maxRestores else {
+            if copy.restores == Self.maxRestores {
+                copy.restores += 1
+                log("⛔ 第 \(cc) 次變動：剛複製的內容換回 \(Self.maxRestores) 次又被蓋掉，不再換回")
+            }
+            return true
+        }
+        copy.restores += 1
+        restores += 1
+        let t0 = Date()
+        let written = source.write(items)
+        let writeMs = Date().timeIntervalSince(t0) * 1000
+        ownWrites.append(written)
+        if ownWrites.count > 8 { ownWrites.removeFirst() }
+        scheduleDrop(copy)
+        log(String(format: "↩︎ 第 %d 次變動：剛複製的內容被 TeamViewer 蓋掉（%d ms 後），已換回（第 %d 次，寫回 %.1f ms）",
+                   cc, ms, copy.restores, writeMs))
+        return true
     }
 }

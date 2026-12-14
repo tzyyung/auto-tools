@@ -2,7 +2,9 @@
 // slow poll as last resort) and prefetch TeamViewer's lazy clipboard data so
 // TeamViewer never has to fulfil its own promise (the hang in its .hang reports).
 //
-// Reads contents ONLY for changes marked com.teamviewer.TVClipboard; never writes.
+// Reads TeamViewer's placeholders; keeps the Mac's own copy in memory for ~1 s
+// and writes it back if TeamViewer's placeholder replaces it (echo restore).
+// Contents are never logged or stored on disk.
 // See NOTES.md for the investigation, measurements and test results.
 
 import AppKit
@@ -32,6 +34,7 @@ if opt.prefetch {
     let p = Prefetcher(source: NSPasteboardSource(pb), marker: opt.marker,
                        timeout: opt.prefetchTimeout, scheduler: scheduler)
     p.debug = opt.debug
+    p.restoreEchoes = opt.restore
     prefetcher = p
     monitor.onChange = { cc in p.changed(cc) }
 }
@@ -90,7 +93,7 @@ if let t = opt.muteSwizzleAfter {
 }
 
 func finish() {
-    let pf = prefetcher.map { "｜預先讀取 \($0.runs) 次、逾時 \($0.timeouts) 次" } ?? ""
+    let pf = prefetcher.map { "｜預先讀取 \($0.runs) 次、逾時 \($0.timeouts) 次、換回 \($0.restores) 次" } ?? ""
     Log.line("結束｜\(monitor.summary())\(pf)")
     if opt.summaryJSON {
         var first: [String: Int] = [:]
@@ -105,6 +108,7 @@ func finish() {
             "prefetchRuns": prefetcher?.runs ?? 0,
             "prefetchTimeouts": prefetcher?.timeouts ?? 0,
             "prefetchPaused": prefetcher?.paused ?? false,
+            "restores": prefetcher?.restores ?? 0,
         ]
         if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
            let s = String(data: data, encoding: .utf8) {

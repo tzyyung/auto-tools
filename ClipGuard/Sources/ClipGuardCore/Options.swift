@@ -8,6 +8,7 @@ public struct Options: Equatable {
     public var useSwizzle = true
     public var useXPC = true
     public var prefetch = true
+    public var restore = true
     public var prefetchTimeout = 10.0
     public var marker = "com.teamviewer.TVClipboard"
     public var quiet = false
@@ -41,6 +42,7 @@ public struct Options: Equatable {
             case "--no-swizzle": o.useSwizzle = false
             case "--no-xpc": o.useXPC = false
             case "--no-prefetch": o.prefetch = false
+            case "--no-restore": o.restore = false
             case "--prefetch-timeout": if let v = number(a) { o.prefetchTimeout = max(v, 1) }
             case "--marker": if let m = it.next(), !m.isEmpty { o.marker = m }
             case "--quiet": o.quiet = true

@@ -8,6 +8,7 @@ set -e
 cd "$(dirname "$0")"
 F=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 L=/Library/Developer/CommandLineTools/Library/Developer/usr/lib
+P=/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing   # TestingMacros (@Test, #expect)
 filter=()
 case "$1" in
   unit) filter=(--filter ClipGuardCoreTests) ;;
@@ -15,5 +16,6 @@ case "$1" in
 esac
 swift build
 swift test "${filter[@]}" \
+  -Xswiftc -plugin-path -Xswiftc $P \
   -Xswiftc -F -Xswiftc $F \
   -Xlinker -F -Xlinker $F -Xlinker -rpath -Xlinker $F -Xlinker -rpath -Xlinker $L

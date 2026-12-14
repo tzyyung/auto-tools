@@ -53,7 +53,7 @@ Monitor／Prefetcher 不直接用時間與佇列，都透過 `Scheduler`／`Exec
 - LaunchAgent 要 `LimitLoadToSessionType Aqua`（剪貼簿屬於圖形登入的工作階段）、`ProcessType Interactive`（預先讀取要搶在 TeamViewer 之前，不能被降速）。
 - `install.sh` 用 zsh 並開 `pipefail`；測試結果是接到 grep 的，沒有 pipefail 測試失敗也會繼續安裝。
 - 情境測試中「只開做法 2」可能有 1 次由補查先發現，這是正常的；斷言用「做法 2＋補查＝總數」。
-- 使用者的環境：2 台 PC、各開 2 個連線，4 個都要同步剪貼簿（不能靠關掉 TeamViewer 同步來解）。TeamViewer 每個連線一條背景執行緒，每次剪貼簿變動都各自去讀。
+- 使用者的環境：2 台 PC、各開 2 個連線，4 個都要同步剪貼簿（不能靠關掉 TeamViewer 同步來解）。兩台 PC 的 Windows 剪貼簿歷程記錄已在 2026-12-14 關閉（原本開著，懷疑會讓 PC 自動回頭跟 Mac 要資料）。TeamViewer 每個連線一條背景執行緒，每次剪貼簿變動都各自去讀。
 - TeamViewer 是 launchd 管的（`com.teamviewer.teamviewer`，KeepAlive）。卡死時 `kill -TERM` 無效；`kill -KILL` 後 launchd 自己重開，但 Dock 會一直顯示「沒有回應」（舊 App 的登記留著 `exited-with-subordinates`）。`kickstart -k` 也沒用，要 `bootout`＋`bootstrap`。詳見 NOTES。
 - 自製的測試 App 用 `swiftc` 編譯要加 `-target arm64-apple-macos14.0`，不然最低版本是 SDK 的 28.0，`open` 會報 -10825。
 

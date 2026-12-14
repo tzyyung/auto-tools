@@ -311,3 +311,29 @@ TeamViewer 由 launchd 管（`/Library/LaunchAgents/com.teamviewer.teamviewer.pl
 Dock 也就一直綁著舊的狀態。`killall Dock` 也能讓 Dock 正常，但舊登記仍在（只是 Dock 重讀）。
 `tv-restart.sh` 因此改成：KILL（卡死時不理 TERM，bootout 要等 10 秒）→ bootout → bootstrap；
 舊登記還在才重開 Dock。這個流程還沒在真的 TeamViewer 上跑過。
+
+## 2026-12-14 晚：主動重現（沒有重現）與 PC 端設定
+
+4 個連線（2 台 PC 各 2 個）都開著時，在 Mac 上：
+
+| 做法 | 次數 | 被傳回來 | 卡死 |
+|---|---|---|---|
+| 程式放一張雜訊 PNG 到剪貼簿，不貼 | 25 | 0 | 0 |
+| 真的截圖（使用者自己的截圖工具）後在 PC 貼上 | 約 11 張、12 次貼上 | 0 | 0 |
+
+- 只放、不貼時，TeamViewer 完全不讀 Mac 的圖（只送格式清單，資料等 PC 要時才拿）。
+- PC 貼上時，每個連線第一次貼才回 Mac 拿資料，之後用 PC 端已拿到的。
+- 有一次截圖後 4 條連線立刻都來讀（沒有貼上），原因不明。
+- ClipGuard 每次都在 1～3 ms 內把 Mac 的圖存好；因為沒被蓋掉，沒有觸發換回。
+
+重新看 22:07:44：.445～.581 之間 TeamViewer 沒讀過截圖，所以佔位不可能是「截圖資料」繞回來；
+比較可能是**只有格式清單**繞回來（PC A 收到清單放了延後提供的佔位 → 同一台 PC 的另一個連線把清單送回
+Mac → Mac 的佔位要跟 PC A 拿，PC A 又要跟 Mac 拿，原圖已被蓋掉）。換回機制針對的就是這個情況。
+使用者確認當時沒有在 PC 上複製任何東西。
+
+PC 端：兩台的 Windows「剪貼簿歷程記錄」原本是開的（`HKCU\Software\Microsoft\Clipboard\EnableClipboardHistory`
+= 1；Win+V 快速鍵被 KeyMapper 改成 Ctrl+V，但功能本身仍在背景記錄每次變動）。它可能讓 PC 一看到佔位就立刻回頭
+要資料，提高循環發生的機會（未證實）。2026-12-14 兩台都改成 0，並在「設定 → 系統 → 剪貼簿」把開關開、關一次，讓背景服務收到通知（只改登錄檔要登出才生效）。
+「跨裝置共用」（`EnableCloudClipboard`）沒設定，預設關閉。KeyMapper 本身不讀寫剪貼簿。
+
+之後要確認的：記錄裡出現 `↩︎ … 已換回` 且 TeamViewer 沒卡；或一兩週沒再卡死。再卡死時先照 CLAUDE.md 取證再重開。

@@ -187,6 +187,10 @@ public final class Prefetcher {
                 if box.finished {  // timeout already fired
                     self.stuck = max(self.stuck - 1, 0)
                     self.log("預先讀取（第 \(cc) 次變動）在逾時之後才完成：\(elapsed) ms")
+                    if self.paused, self.stuck == 0 {
+                        self.paused = false
+                        self.log("預先讀取已恢復（所有逾時工作都已完成）")
+                    }
                 } else {
                     box.finished = true
                     self.stuck = 0
